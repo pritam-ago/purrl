@@ -151,3 +151,5 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md).
 ## License
 
 MIT License
+
+Made by [Vikas Pritam (coldpacket)](https://www.vikaspritam.dev).
