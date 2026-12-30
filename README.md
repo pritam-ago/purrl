@@ -1,17 +1,29 @@
 # purrl
 
-**Previously meow-cli.**
-
 **Ask your terminal where a file went, in your own words.**
+
+[![CI](https://github.com/pritam-ago/purrl/actions/workflows/ci.yml/badge.svg)](https://github.com/pritam-ago/purrl/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 purrl embeds the *names* of your files with a local Ollama model, then ranks them
 against a natural-language query. No cloud, no API keys, nothing leaves your machine.
 
-```
-purrl> ai find the qrcode I downloaded
-purrl> ai find my logo image
+```console
+purrl> ai find hostel fees
+[1] 0.6774 → /home/ada/Downloads/hostel_fees_receipt.pdf
+[2] 0.4180 → /home/ada/Downloads/bank_statement_nov.pdf
+[3] 0.4003 → /home/ada/OneDrive/Pictures/passport_photo.jpg
+...
 purrl> open 1
 ```
+
+That is real output from a 13-file sample folder, with the progress lines left out. The
+number is cosine similarity: the match is well clear of everything below it.
+
+**Status: an experiment.** It works, and I built it to learn how embeddings, vector
+storage and ranking fit together. It needs about 7 GB of models to find a file by name,
+so if you only want a fast filename search, use
+[fzf](https://github.com/junegunn/fzf). purrl was previously called meow-cli.
 
 ---
 
@@ -80,8 +92,12 @@ From the command line:
 
 ## What gets indexed
 
-Two directories, both hardcoded: `~/Downloads` and `~/OneDrive/Pictures`. Making
-them configurable is on the roadmap.
+Your `Downloads` and `Pictures` folders, including everything nested inside them. On
+Windows, OneDrive can move Pictures, so `~/OneDrive/Pictures` is indexed too when it
+exists. The list is hardcoded; making it configurable is on the roadmap.
+
+Run `index` again after files change. Until then new files are not found, and files you
+have deleted are left out of the results.
 
 **Only the filename, the extension and the parent folder name are embedded. File
 contents are never read.** purrl builds a short sentence per file — "This is a pdf
@@ -108,13 +124,15 @@ it, migrate it or delete it. Deleting it is safe.
 
 ## How it works
 
-1. `index` walks the two directories above.
+1. `index` walks the folders above.
 2. Each file becomes a one-sentence description built from its name, extension and
    folder, which `nomic-embed-text` turns into a vector in SQLite.
 3. `ai <query>` sends your sentence to `llama3:8b`, which extracts a query and
    optional folder and time hints.
-4. The query is embedded and compared against every stored vector by cosine
-   similarity. The top ten are shown, best first.
+4. The query is embedded and compared by cosine similarity against the stored vectors.
+   Saying "downloaded" limits that to Downloads, and "today" or "yesterday" limits it by
+   the file's modified date. Otherwise the whole index is searched. The top ten are
+   shown, best first.
 5. If the top two results are close and neither is confident, `llama3.2:3b` gets a
    second look and may promote one to the top.
 
@@ -150,6 +168,6 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT License
+MIT. See [LICENSE](LICENSE).
 
 Made by [Vikas Pritam (coldpacket)](https://www.vikaspritam.dev).

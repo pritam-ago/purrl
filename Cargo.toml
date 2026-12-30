@@ -6,6 +6,9 @@ edition = "2024"
 # 1.88 -- so 1.88 is the real floor. The msrv job in CI checks it rather than
 # trusting this line.
 rust-version = "1.88"
+description = "Find files by describing their names, using local embeddings"
+license = "MIT"
+repository = "https://github.com/pritam-ago/purrl"
 
 # Installed binary is `purrl`
 [[bin]]
