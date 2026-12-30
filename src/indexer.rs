@@ -5,26 +5,33 @@ use indicatif::{ProgressBar, ProgressStyle};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub fn downloads_dir(home: &Path) -> PathBuf {
+    home.join("Downloads")
+}
+
+/// Windows moves Pictures into OneDrive when backup is on, so either may exist.
+///
+/// Two joins, not one. home.join("OneDrive/Pictures") produces
+/// C:\Users\...\OneDrive/Pictures on Windows, and that mixed separator is what
+/// every path in the old index was stored with.
+pub fn pictures_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join("Pictures"),
+        home.join("OneDrive").join("Pictures"),
+    ]
+}
+
 pub fn run_indexer(db_path: &Path) -> anyhow::Result<()> {
     println!("purrl indexer started…");
 
     let mut roots = Vec::new();
 
     if let Some(home) = dirs::home_dir() {
-        let downloads = home.join("Downloads");
-        // Two joins, not one. home.join("OneDrive/Pictures") produces
-        // C:\Users\...\OneDrive/Pictures on Windows, and that mixed separator
-        // is what every path in the old index was stored with.
-        let pictures = home.join("OneDrive").join("Pictures");
-
-        if downloads.exists() {
-            println!("➡ Indexing Downloads: {}", downloads.display());
-            roots.push(downloads);
-        }
-
-        if pictures.exists() {
-            println!("➡ Indexing Pictures: {}", pictures.display());
-            roots.push(pictures);
+        for root in std::iter::once(downloads_dir(&home)).chain(pictures_dirs(&home)) {
+            if root.exists() {
+                println!("➡ Indexing {}", root.display());
+                roots.push(root);
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 use crate::ai::AiAction;
 use crate::ai_decider::{Candidate, decide_best};
 use crate::embedding::embed_text;
+use crate::indexer::{downloads_dir, pictures_dirs};
 use crate::shell::open_path;
 use crate::similarity::cosine_similarity;
 use crate::types::SearchResults;
@@ -64,15 +65,14 @@ fn execute_search(action: AiAction, db_path: &Path) -> anyhow::Result<SearchResu
     };
 
     // ---- Folder resolution ----
-    let root = resolve_folder_hint(&action.folder_hint, &action.query);
-    println!("Searching in: {}", root.display());
-
-    // Walk filesystem (for filtering only)
-    let mut files = Vec::new();
-    walk(&root, &mut files);
-
-    if let Some(time) = &action.time_filter {
-        files.retain(|p| file_matches_time(p, time));
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let scope = resolve_scope(&action.folder_hint, &action.query, &home);
+    match &scope {
+        Some(roots) => {
+            let names: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+            println!("Searching in: {}", names.join(", "));
+        }
+        None => println!("Searching everything in the index"),
     }
 
     // ---- Load embeddings ----
@@ -85,15 +85,16 @@ fn execute_search(action: AiAction, db_path: &Path) -> anyhow::Result<SearchResu
     let mut vectors = db.load_all()?;
     println!("Loaded {} vectors from DB", vectors.len());
 
-    // Restrict vectors to files under selected root
-    if !files.is_empty() {
-        use std::collections::HashSet;
-        let allowed: HashSet<String> = files
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-        vectors.retain(|(path, _)| allowed.contains(path));
-    }
+    vectors.retain(|(path, _)| {
+        let path = Path::new(path);
+        // A file deleted since the last `index` still has a row. Do not offer it.
+        in_scope(path, &scope)
+            && path.exists()
+            && action
+                .time_filter
+                .as_ref()
+                .is_none_or(|time| file_matches_time(path, time))
+    });
 
     // ---- Score (semantic only) ----
     let scored = score_and_rank(&query_vec, vectors);
@@ -133,29 +134,31 @@ fn execute_search(action: AiAction, db_path: &Path) -> anyhow::Result<SearchResu
     }
 
     // ---- Output & result ordering ----
-    let mut items = Vec::new();
-
-    if let Some(idx) = sure_pick {
-        let picked = &candidates[idx - 1];
-        println!("\n🎯 Best match (AI confirmed):");
-        println!("★ {:.4} → {}", picked.score, picked.path);
-
-        // Ensure sure-shot is first (open 1)
-        items.push(picked.path.clone());
+    println!("\nResults:");
+    let ordered = order_results(&candidates, sure_pick);
+    for (i, c) in ordered.iter().enumerate() {
+        // The printed number is what `open <n>` takes, so it has to follow the
+        // order of the list and not the candidate's original rank.
+        let note = if sure_pick == Some(c.idx) {
+            "  (picked by the tie-breaker)"
+        } else {
+            ""
+        };
+        println!("[{}] {:.4} → {}{note}", i + 1, c.score, c.path);
     }
 
-    println!("\n😼 Results:");
-    for c in &candidates {
-        // Skip duplicate if already added as sure-shot
-        if sure_pick == Some(c.idx) {
-            continue;
-        }
+    Ok(SearchResults {
+        items: ordered.iter().map(|c| c.path.clone()).collect(),
+    })
+}
 
-        println!("[{}] {:.4} → {}", c.idx, c.score, c.path);
-        items.push(c.path.clone());
-    }
-
-    Ok(SearchResults { items })
+/// The tie-breaker's pick first, when there is one, then everything else in
+/// score order.
+fn order_results(candidates: &[Candidate], sure_pick: Option<usize>) -> Vec<&Candidate> {
+    let (mut ordered, rest): (Vec<_>, Vec<_>) =
+        candidates.iter().partition(|c| sure_pick == Some(c.idx));
+    ordered.extend(rest);
+    ordered
 }
 
 /// Cosine similarity against every stored vector, NaN coerced to zero, best
@@ -236,45 +239,38 @@ fn clean_query(q: &str) -> String {
         .join(" ")
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                out.push(path);
-            } else if path.is_dir() {
-                walk(&path, out);
-            }
-        }
-    }
-}
-
-fn resolve_folder_hint(hint: &Option<String>, query: &Option<String>) -> PathBuf {
-    let home = dirs::home_dir().unwrap_or(PathBuf::from("."));
-
+/// Which folders a search is limited to, or None for the whole index.
+///
+/// Only the indexed folders can be named here. Anything else, including a hint
+/// for a folder purrl never indexed, searches everything: narrowing to a folder
+/// with no rows in it could only ever answer "No matches found".
+fn resolve_scope(
+    hint: &Option<String>,
+    query: &Option<String>,
+    home: &Path,
+) -> Option<Vec<PathBuf>> {
     if let Some(h) = hint {
         return match h.to_lowercase().as_str() {
-            "downloads" => home.join("Downloads"),
-            "pictures" => home.join("Pictures"),
-            _ => PathBuf::from("."),
+            "downloads" => Some(vec![downloads_dir(home)]),
+            "pictures" => Some(pictures_dirs(home)),
+            _ => None,
         };
     }
 
-    // simple inference
-    if let Some(q) = query {
-        let q = q.to_lowercase();
-        if q.contains("download") {
-            return home.join("Downloads");
-        }
-        if q.contains("photo") || q.contains("picture") || q.contains("image") {
-            return home.join("Pictures");
-        }
-    }
-
-    PathBuf::from(".")
+    // "the iso I downloaded" names a folder. "logo image" does not: images are
+    // as likely to be in Downloads, so words like photo and image do not narrow.
+    let q = query.as_ref()?.to_lowercase();
+    q.contains("download").then(|| vec![downloads_dir(home)])
 }
 
-fn file_matches_time(path: &PathBuf, filter: &str) -> bool {
+fn in_scope(path: &Path, scope: &Option<Vec<PathBuf>>) -> bool {
+    match scope {
+        Some(roots) => roots.iter().any(|root| path.starts_with(root)),
+        None => true,
+    }
+}
+
+fn file_matches_time(path: &Path, filter: &str) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
@@ -526,49 +522,86 @@ mod tests {
         );
     }
 
-    // ---- resolve_folder_hint ----
+    // ---- resolve_scope ----
 
-    #[test]
-    fn explicit_hints_win() {
-        let downloads = resolve_folder_hint(&Some("downloads".into()), &None);
-        assert!(downloads.ends_with("Downloads"));
+    const HOME: &str = "/home/ada";
 
-        let pictures = resolve_folder_hint(&Some("Pictures".into()), &None);
-        assert!(pictures.ends_with("Pictures"));
+    fn scope(hint: Option<&str>, query: Option<&str>) -> Option<Vec<PathBuf>> {
+        resolve_scope(
+            &hint.map(String::from),
+            &query.map(String::from),
+            Path::new(HOME),
+        )
     }
 
     #[test]
-    fn an_unrecognised_hint_falls_back_to_the_current_directory() {
-        let p = resolve_folder_hint(&Some("documents".into()), &None);
-        assert_eq!(p, Path::new("."));
+    fn a_query_with_no_folder_in_it_searches_the_whole_index() {
+        // This used to resolve to the working directory, so "hostel fees" said
+        // "No matches found" unless purrl was started in an empty folder.
+        assert_eq!(scope(None, Some("hostel fees")), None);
+        assert_eq!(scope(None, Some("my logo image")), None);
+        assert_eq!(scope(None, None), None);
+    }
+
+    #[test]
+    fn a_folder_purrl_never_indexes_does_not_narrow_the_search() {
+        assert_eq!(scope(Some("documents"), None), None);
+    }
+
+    #[test]
+    fn explicit_hints_narrow_to_indexed_folders() {
+        let home = Path::new(HOME);
+        assert_eq!(
+            scope(Some("Downloads"), None),
+            Some(vec![home.join("Downloads")])
+        );
+        // The same folders the indexer walks, or the scope would match nothing.
+        assert_eq!(scope(Some("pictures"), None), Some(pictures_dirs(home)));
     }
 
     #[test]
     fn a_hint_beats_the_query_text() {
-        let p = resolve_folder_hint(&Some("downloads".into()), &Some("my photos".into()));
-        assert!(p.ends_with("Downloads"));
-    }
-
-    #[test]
-    fn the_folder_is_inferred_from_the_query_when_no_hint_is_given() {
-        assert!(
-            resolve_folder_hint(&None, &Some("the iso I downloaded".into())).ends_with("Downloads")
-        );
-        assert!(
-            resolve_folder_hint(&None, &Some("that photo of the cat".into())).ends_with("Pictures")
-        );
-        assert!(
-            resolve_folder_hint(&None, &Some("my profile picture".into())).ends_with("Pictures")
-        );
-        assert!(resolve_folder_hint(&None, &Some("a nice image".into())).ends_with("Pictures"));
-    }
-
-    #[test]
-    fn with_neither_hint_nor_clue_the_search_starts_here() {
-        assert_eq!(resolve_folder_hint(&None, &None), Path::new("."));
         assert_eq!(
-            resolve_folder_hint(&None, &Some("hostel fees".into())),
-            Path::new(".")
+            scope(Some("pictures"), Some("the one I downloaded")),
+            Some(pictures_dirs(Path::new(HOME)))
         );
+    }
+
+    #[test]
+    fn saying_downloaded_means_the_downloads_folder() {
+        assert_eq!(
+            scope(None, Some("the iso I downloaded")),
+            Some(vec![Path::new(HOME).join("Downloads")])
+        );
+    }
+
+    #[test]
+    fn scope_covers_nested_files_and_not_lookalike_folders() {
+        let s = scope(Some("downloads"), None);
+        let home = Path::new(HOME);
+        assert!(in_scope(&home.join("Downloads/college/a.pdf"), &s));
+        assert!(!in_scope(&home.join("Downloads-old/a.pdf"), &s));
+        assert!(!in_scope(&home.join("Pictures/a.png"), &s));
+        assert!(in_scope(&home.join("Pictures/a.png"), &None));
+    }
+
+    // ---- order_results: what `open <n>` opens ----
+
+    fn paths(sure_pick: Option<usize>) -> Vec<String> {
+        let candidates: Vec<Candidate> = ["/a", "/b", "/c"]
+            .iter()
+            .enumerate()
+            .map(|(i, p)| make_candidate(i + 1, p, 0.5))
+            .collect();
+        order_results(&candidates, sure_pick)
+            .iter()
+            .map(|c| c.path.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_confirmed_pick_moves_to_the_top_once() {
+        assert_eq!(paths(Some(3)), ["/c", "/a", "/b"]);
+        assert_eq!(paths(None), ["/a", "/b", "/c"]);
     }
 }

@@ -12,12 +12,12 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-/// purrl — AI-augmented filesystem shell (MVP)
+/// purrl: find files by describing their names
 #[derive(Parser, Debug)]
 #[command(
     name = "purrl",
     version,
-    about = "A curious cat that explores your filesystem.",
+    about = "Find files by describing their names, using local models",
     long_about = None
 )]
 struct Cli {

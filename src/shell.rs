@@ -115,8 +115,10 @@ pub fn run_shell(db_path: &Path) -> Result<()> {
                         }
 
                         let path = &results.items[n - 1];
-                        open_path(path)?;
-                        println!("Opened: {}", path);
+                        match open_path(path) {
+                            Ok(()) => println!("Opened: {path}"),
+                            Err(e) => println!("Could not open {path}: {e}"),
+                        }
                     } else {
                         println!("Usage: open <number>");
                     }
@@ -130,7 +132,11 @@ pub fn run_shell(db_path: &Path) -> Result<()> {
 
                     match interpret_command(&query) {
                         Ok(action) => {
-                            println!("AI interpreted:\n{:#?}", action);
+                            println!(
+                                "Understood: {} \"{}\"",
+                                action.intent,
+                                action.query.as_deref().unwrap_or("")
+                            );
 
                             match execute_action(action, db_path) {
                                 Ok(Some(results)) => {
